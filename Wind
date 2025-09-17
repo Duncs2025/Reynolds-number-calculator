@@ -1,0 +1,233 @@
+import React, { useMemo, useState, useEffect } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
+import { Info as InfoIcon, RefreshCw, Calculator, HelpCircle } from "lucide-react";
+
+// Utility helpers
+const clampNumber = (v, min, max) => {
+  if (v == null || Number.isNaN(+v)) return undefined;
+  if (min != null && +v < min) return min;
+  if (max != null && +v > max) return max;
+  return +v;
+};
+
+const fmt = (x, digits = 4) => {
+  if (x == null || Number.isNaN(x) || !Number.isFinite(x)) return "—";
+  const abs = Math.abs(x);
+  if ((abs !== 0 && (abs < 1e-3 || abs >= 1e5))) {
+    return x.toExponential(3);
+  }
+  return +x.toFixed(digits);
+};
+
+const PRESETS = {
+  air15: { name: "Air @ 15°C", rho: 1.225, mu: 1.81e-5 },
+  air20: { name: "Air @ 20°C", rho: 1.204, mu: 1.81e-5 },
+  air25: { name: "Air @ 25°C", rho: 1.184, mu: 1.85e-5 },
+  water20: { name: "Water @ 20°C", rho: 998.2, mu: 1.002e-3 },
+  water25: { name: "Water @ 25°C", rho: 997.0, mu: 0.890e-3 },
+  custom: { name: "Custom", rho: 1.225, mu: 1.81e-5 },
+};
+
+function Field({ id, label, value, onChange, suffix, placeholder, disabled }) {
+  return (
+    <div className="grid gap-1">
+      <Label htmlFor={id} className="text-sm text-muted-foreground">{label}</Label>
+      <div className="flex items-center gap-2">
+        <Input id={id} type="number" inputMode="decimal" step="any" value={value ?? ""} onChange={(e)=>onChange(e.target.value === "" ? undefined : +e.target.value)} placeholder={placeholder} disabled={disabled} className="w-full" />
+        {suffix && <span className="text-xs text-muted-foreground w-16 text-right">{suffix}</span>}
+      </div>
+    </div>
+  );
+}
+
+function ResultRow({ label, value, unit }) {
+  return (
+    <div className="flex items-center justify-between text-sm">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium">{value} {unit && <span className="text-muted-foreground">{unit}</span>}</span>
+    </div>
+  );
+}
+
+export default function ReynoldsCalculator() {
+  // Mode state
+  const [presetKey, setPresetKey] = useState("air20");
+  const [rho, setRho] = useState(PRESETS[presetKey].rho); // kg/m^3
+  const [mu, setMu] = useState(PRESETS[presetKey].mu);    // Pa·s
+  const [L, setL] = useState(); // m
+  const [V, setV] = useState(); // m/s
+  const [targetRe, setTargetRe] = useState();
+  const [useNu, setUseNu] = useState(false);
+  const [nu, setNu] = useState(); // m^2/s
+
+  useEffect(()=>{
+    if (presetKey !== "custom") {
+      setRho(PRESETS[presetKey].rho);
+      setMu(PRESETS[presetKey].mu);
+      setUseNu(false);
+      setNu(undefined);
+    }
+  }, [presetKey]);
+
+  // keep nu & mu in sync
+  useEffect(()=>{
+    if (useNu) {
+      if (rho != null && mu != null) {
+        setNu(mu / rho);
+      }
+    }
+  }, [rho, mu, useNu]);
+
+  useEffect(()=>{
+    if (!useNu && rho != null && nu != null) {
+      setMu(rho * nu);
+    }
+  }, [nu, rho, useNu]);
+
+  const Re = useMemo(()=>{
+    if (L == null || (V == null && targetRe == null)) return undefined;
+    const _nu = useNu ? nu : (mu != null && rho != null ? mu / rho : undefined);
+    if (_nu == null) return undefined;
+    if (V != null) return (V * L) / _nu; // Re = V L / nu
+    if (targetRe != null && L > 0) {
+      return targetRe; // if solving for V, Re is the target
+    }
+    return undefined;
+  }, [L, V, mu, rho, nu, useNu, targetRe]);
+
+  const V_required = useMemo(()=>{
+    if (targetRe == null || L == null) return undefined;
+    const _nu = useNu ? nu : (mu != null && rho != null ? mu / rho : undefined);
+    if (_nu == null) return undefined;
+    return (targetRe * _nu) / L; // V = Re * nu / L
+  }, [targetRe, L, mu, rho, nu, useNu]);
+
+  // Scale helper
+  const [Lf, setLf] = useState();
+  const [Lm, setLm] = useState();
+  const [Vf, setVf] = useState();
+  const Vm = useMemo(()=>{
+    if (Lf == null || Lm == null || Vf == null) return undefined;
+    if (Lm === 0) return undefined;
+    return Vf * (Lf / Lm);
+  }, [Lf, Lm, Vf]);
+
+  const resetAll = () => {
+    setPresetKey("air20");
+    setRho(PRESETS["air20"].rho);
+    setMu(PRESETS["air20"].mu);
+    setL(undefined); setV(undefined); setTargetRe(undefined);
+    setUseNu(false); setNu(undefined);
+    setLf(undefined); setLm(undefined); setVf(undefined);
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-gradient-to-b from-white to-slate-50 p-6">
+      <div className="max-w-4xl mx-auto grid gap-6">
+        <div className="flex items-center justify-between">
+          <h1 className="text-2xl font-semibold tracking-tight">Reynolds Number Calculator</h1>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={resetAll} className="gap-2"><RefreshCw className="h-4 w-4"/>Reset</Button>
+          </div>
+        </div>
+
+        <Card className="shadow-sm">
+          <CardContent className="p-6 grid gap-4">
+            <div className="grid gap-3 md:grid-cols-3 items-end">
+              <div className="grid gap-1">
+                <Label className="text-sm text-muted-foreground">Fluid preset</Label>
+                <Select value={presetKey} onValueChange={setPresetKey}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose fluid" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(PRESETS).map(([k, v])=> (
+                      <SelectItem key={k} value={k}>{v.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <Field id="rho" label="Density (ρ)" value={rho} onChange={(x)=>{ setPresetKey("custom"); setRho(x); }} suffix="kg/m³" />
+
+              <div className="grid gap-1">
+                <div className="flex items-center justify-between">
+                  <Label className="text-sm text-muted-foreground">Viscosity</Label>
+                  <div className="text-xs flex items-center gap-2">
+                    <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={useNu} onChange={(e)=>setUseNu(e.target.checked)} /> use ν (kinematic)</label>
+                  </div>
+                </div>
+                {useNu ? (
+                  <Field id="nu" label="Kinematic viscosity (ν)" value={nu} onChange={(x)=>{ setPresetKey("custom"); setUseNu(true); setNu(x); }} suffix="m²/s" />
+                ) : (
+                  <Field id="mu" label="Dynamic viscosity (μ)" value={mu} onChange={(x)=>{ setPresetKey("custom"); setMu(x); }} suffix="Pa·s" />
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-3">
+              <Field id="L" label="Characteristic length (L)" value={L} onChange={setL} suffix="m" />
+              <Field id="V" label="Velocity (V)" value={V} onChange={setV} suffix="m/s" />
+              <Field id="ReT" label="Target Re (optional to solve for V)" value={targetRe} onChange={setTargetRe} placeholder="e.g. 2e6" />
+            </div>
+
+            <div className="grid gap-2">
+              <div className="text-sm text-muted-foreground flex items-center gap-2"><InfoIcon className="h-4 w-4"/> Enter L and either V to compute Re, or a target Re to compute required V.</div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="shadow-sm">
+          <CardContent className="p-6 grid gap-4">
+            <h2 className="text-lg font-medium mb-2 flex items-center gap-2"><Calculator className="h-5 w-5"/> Results</h2>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div className="grid gap-2">
+                <ResultRow label="Reynolds number (Re)" value={fmt(Re)} />
+                <ResultRow label="Kinematic viscosity (ν)" value={fmt(useNu ? nu : (rho && mu ? mu/rho : undefined))} unit="m²/s" />
+                <ResultRow label="Dynamic viscosity (μ)" value={fmt(useNu ? (rho && nu ? rho*nu : undefined) : mu)} unit="Pa·s" />
+                <ResultRow label="Density (ρ)" value={fmt(rho)} unit="kg/m³" />
+              </div>
+              <div className="grid gap-2">
+                <ResultRow label="Required V for target Re" value={fmt(V_required)} unit="m/s" />
+                <ResultRow label="Characteristic length (L)" value={fmt(L)} unit="m" />
+                <ResultRow label="Velocity (V)" value={fmt(V)} unit="m/s" />
+              </div>
+            </div>
+
+            {/* Notes */}
+            <div className="text-xs text-muted-foreground mt-4 leading-relaxed">
+              Re = ρ·V·L / μ = V·L / ν. Valid for SI units as entered. Presets are approximate at listed temperatures and standard pressure.
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="shadow-sm">
+          <CardContent className="p-6 grid gap-4">
+            <h2 className="text-lg font-medium">Scale Model Helper (match Re)</h2>
+            <div className="grid gap-3 md:grid-cols-3">
+              <Field id="Lf" label="Full-scale length (L_f)" value={Lf} onChange={setLf} suffix="m" />
+              <Field id="Lm" label="Model length (L_m)" value={Lm} onChange={setLm} suffix="m" />
+              <Field id="Vf" label="Full-scale speed (V_f)" value={Vf} onChange={setVf} suffix="m/s" />
+            </div>
+            <div className="grid gap-2">
+              <ResultRow label="Model speed for Re match (V_m)" value={fmt(Vm)} unit="m/s" />
+              {Vm != null && Vm > 120 && (
+                <div className="text-xs text-amber-600">Warning: Exact Reynolds similarity may be impractical at this scale and tunnel speed. Consider larger models, higher-pressure/cryogenic tunnels, or accepting partial similarity.</div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <div className="text-sm text-muted-foreground flex items-center gap-2">
+          <HelpCircle className="h-4 w-4"/>
+          Tip: For gravity-dominated problems (waves, plume rise), use Froude scaling instead of Reynolds matching.
+        </div>
+      </div>
+    </div>
+  );
+}
